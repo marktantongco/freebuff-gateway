@@ -35,6 +35,7 @@ import (
 	"github.com/marktantongco/freebuff-gateway/internal/systemlogs"
 	"github.com/marktantongco/freebuff-gateway/internal/transport"
 	usagepkg "github.com/marktantongco/freebuff-gateway/internal/usage"
+	"github.com/marktantongco/freebuff-gateway/internal/freebuff2api"
 	"github.com/marktantongco/freebuff-gateway/internal/usermgmt"
 	"github.com/marktantongco/freebuff-gateway/internal/websocket"
 	"github.com/marktantongco/freebuff-gateway/web"
@@ -231,6 +232,58 @@ func main() {
 	// Load historical data from DB on startup
 	_ = usageAnalytics.LoadFromDB(5000)
 
+	// ─── Freebuff2API Free-Tier Provider ────────────────────────
+	fb2aCfg := freebuff2api.DefaultConfig()
+	if v := os.Getenv("FREEBUFF2API_ENABLED"); v == "false" {
+		fb2aCfg.Enabled = false
+	}
+	if v := os.Getenv("FREEBUFF2API_UPSTREAM"); v != "" {
+		fb2aCfg.UpstreamBaseURL = v
+	}
+	if v := os.Getenv("FREEBUFF2API_TIMEOUT"); v != "" {
+		fb2aCfg.RequestTimeout = v
+	}
+	if v := os.Getenv("FREEBUFF2API_USER_AGENT"); v != "" {
+		fb2aCfg.UserAgent = v
+	}
+	// Load tokens from env (comma-separated) or from secure-tokens
+	if v := os.Getenv("FREEBUFF2API_TOKENS"); v != "" {
+		for _, t := range strings.Split(v, ",") {
+			t = strings.TrimSpace(t)
+			if t != "" {
+				fb2aCfg.AuthTokens = append(fb2aCfg.AuthTokens, t)
+			}
+		}
+	}
+	// Load from freebuff config files
+	if len(fb2aCfg.AuthTokens) == 0 {
+		// Try freebuff config.json files
+		configPaths := []string{
+			"/home/x1/.opencode/freebuff-config.json",
+			"/home/x1/kiro-proxy-ecosystem/freebuff2api/config.json",
+		}
+		for _, cp := range configPaths {
+			if data, err := os.ReadFile(cp); err == nil {
+				var fbcfg struct {
+					AuthTokens []string `json:"AUTH_TOKENS"`
+				}
+				if json.Unmarshal(data, &fbcfg) == nil {
+					for _, t := range fbcfg.AuthTokens {
+						t = strings.TrimSpace(t)
+						if t != "" {
+							fb2aCfg.AuthTokens = append(fb2aCfg.AuthTokens, t)
+						}
+				}
+				}
+			}
+		}
+	}
+	fb2aProvider := freebuff2api.NewProvider(fb2aCfg, log.New(os.Stdout, "[freebuff2api] ", log.LstdFlags))
+	if fb2aProvider.IsEnabled() {
+		fb2aProvider.Start(context.Background())
+		defer fb2aProvider.Stop()
+	}
+
 	mux := api.BuildRouter(adminHandler, proxyHandler, web.FS, adminAuth, apiKeyAuth, userMgmtHandler)
 
 	// Register alerting API routes (protected by admin auth)
@@ -274,6 +327,27 @@ func main() {
 	mux.HandleFunc("GET /ws", wsHandler.HandleWebSocket)
 	mux.HandleFunc("GET /ws/status", wsHandler.HandleWSStatus)
 	mux.HandleFunc("GET /api/admin/websocket/status", requireAdminAuth(wsHandler.HandleWSStatus))
+
+	// Register Freebuff2API free-tier provider status endpoint
+	if fb2aProvider.IsEnabled() {
+		mux.HandleFunc("GET /api/admin/freebuff2api/status", requireAdminAuth(fb2aProvider.StatusHandler()))
+		// Start freebuff2api on its own port
+		fb2aAddr := os.Getenv("FREEBUFF2API_LISTEN_ADDR")
+		if fb2aAddr == "" {
+			fb2aAddr = ":30081"
+		}
+		fb2aMux := http.NewServeMux()
+		fb2aMux.HandleFunc("POST /v1/chat/completions", fb2aProvider.Handler())
+		fb2aMux.HandleFunc("GET /v1/models", fb2aProvider.ModelsHandler())
+		fb2aMux.HandleFunc("GET /healthz", fb2aProvider.StatusHandler())
+		fb2aServer := &http.Server{Addr: fb2aAddr, Handler: fb2aMux, ReadHeaderTimeout: 15 * time.Second}
+		go func() {
+			log.Printf("gateway: freebuff2api listening on %s", fb2aAddr)
+			if err := fb2aServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("freebuff2api: %v", err)
+			}
+		}()
+	}
 
 	// Register observability endpoints
 	mux.Handle("GET /metrics", observability.NewPrometheusExporter().Handler())
