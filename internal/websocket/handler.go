@@ -3,8 +3,10 @@ package websocket
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"log"
 	"net/http"
+	"time"
 
 	ws "github.com/gorilla/websocket"
 )
@@ -51,11 +53,13 @@ func (h *Handler) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	client := &Client{
-		hub:    h.hub,
-		conn:   conn,
-		send:   make(chan []byte, 256),
-		id:     generateClientID(),
-		topics: make(map[MessageType]bool),
+		hub:         h.hub,
+		conn:        conn,
+		send:        make(chan []byte, 256),
+		id:          generateClientID(),
+		topics:      make(map[MessageType]bool),
+		connectedAt: time.Now(),
+		remoteAddr:  conn.RemoteAddr().String(),
 	}
 
 	h.hub.RegisterClient(client)
@@ -67,8 +71,9 @@ func (h *Handler) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 // HandleWSStatus returns current WebSocket connection status.
 func (h *Handler) HandleWSStatus(w http.ResponseWriter, r *http.Request) {
+	snapshot := h.hub.GetStatusSnapshot()
 	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"connected_clients":` + intToString(h.hub.ClientCount()) + `}`))
+	json.NewEncoder(w).Encode(snapshot)
 }
 
 func generateClientID() string {

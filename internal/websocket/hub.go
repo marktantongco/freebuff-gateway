@@ -21,6 +21,7 @@ const (
 	MsgTypeConfig      MessageType = "config"
 	MsgTypeRateLimits  MessageType = "ratelimits"
 	MsgTypeAnalytics   MessageType = "analytics"
+	MsgTypeWSStatus    MessageType = "ws_status"
 	MsgTypePing        MessageType = "ping"
 	MsgTypePong        MessageType = "pong"
 	MsgTypeSubscribe   MessageType = "subscribe"
@@ -34,6 +35,14 @@ type Message struct {
 	Timestamp int64           `json:"timestamp"`
 }
 
+// ClientInfo is the public metadata for a connected client.
+type ClientInfo struct {
+	ID          string       `json:"id"`
+	Topics      []string     `json:"topics"`
+	ConnectedAt time.Time    `json:"connected_at"`
+	RemoteAddr  string       `json:"remote_addr"`
+}
+
 // Client represents a single WebSocket connection.
 type Client struct {
 	hub        *Hub
@@ -41,18 +50,39 @@ type Client struct {
 	send       chan []byte
 	id         string
 	topics     map[MessageType]bool
+	connectedAt time.Time
+	remoteAddr  string
 	mu         sync.Mutex
+}
+
+// WSStatusSnapshot is the enriched WebSocket status payload.
+type WSStatusSnapshot struct {
+	ConnectedClients int          `json:"connected_clients"`
+	PeakClients      int          `json:"peak_clients"`
+	TotalConnected   int          `json:"total_connected"`
+	TotalMessages    int64        `json:"total_messages"`
+	Topics           []TopicInfo  `json:"topics"`
+	Clients          []ClientInfo `json:"clients"`
+}
+
+// TopicInfo describes one topic's subscriber count.
+type TopicInfo struct {
+	Name       string `json:"name"`
+	Subscribers int  `json:"subscribers"`
 }
 
 // Hub manages all WebSocket clients and broadcasts.
 type Hub struct {
-	clients    map[*Client]bool
-	broadcast  chan []byte
-	register   chan *Client
-	unregister chan *Client
-	mu         sync.RWMutex
-	ctx        context.Context
-	cancel     context.CancelFunc
+	clients      map[*Client]bool
+	broadcast    chan []byte
+	register     chan *Client
+	unregister   chan *Client
+	mu           sync.RWMutex
+	ctx          context.Context
+	cancel       context.CancelFunc
+	peakClients  int
+	totalConn    int
+	totalMsgs    int64
 }
 
 // NewHub creates a new WebSocket hub.
@@ -78,8 +108,12 @@ func (h *Hub) Run() {
 		case client := <-h.register:
 			h.mu.Lock()
 			h.clients[client] = true
+			h.totalConn++
+			if len(h.clients) > h.peakClients {
+				h.peakClients = len(h.clients)
+			}
 			h.mu.Unlock()
-			log.Printf("ws: client connected (total: %d)", h.ClientCount())
+			log.Printf("ws: client connected id=%s addr=%s (total: %d)", client.id, client.remoteAddr, h.ClientCount())
 
 		case client := <-h.unregister:
 			h.mu.Lock()
@@ -88,7 +122,7 @@ func (h *Hub) Run() {
 				close(client.send)
 			}
 			h.mu.Unlock()
-			log.Printf("ws: client disconnected (total: %d)", h.ClientCount())
+			log.Printf("ws: client disconnected id=%s (total: %d)", client.id, h.ClientCount())
 
 		case message := <-h.broadcast:
 			h.mu.RLock()
@@ -146,6 +180,7 @@ func (h *Hub) Broadcast(msgType MessageType, data interface{}) {
 		return
 	}
 
+	h.AddMessageCount(1)
 	h.broadcast <- msgBytes
 }
 
@@ -190,6 +225,105 @@ func (h *Hub) ClientCount() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return len(h.clients)
+}
+
+// GetClientInfo returns metadata for all connected clients.
+func (h *Hub) GetClientInfo() []ClientInfo {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	infos := make([]ClientInfo, 0, len(h.clients))
+	for c := range h.clients {
+		c.mu.Lock()
+		topics := make([]string, 0, len(c.topics))
+		for t := range c.topics {
+			topics = append(topics, string(t))
+		}
+		c.mu.Unlock()
+		infos = append(infos, ClientInfo{
+			ID:          c.id,
+			Topics:      topics,
+			ConnectedAt: c.connectedAt,
+			RemoteAddr:  c.remoteAddr,
+		})
+	}
+	return infos
+}
+
+// GetTopicSubscriberCount returns the number of clients subscribed to each topic.
+func (h *Hub) GetTopicSubscriberCount() map[string]int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	counts := make(map[string]int)
+	for c := range h.clients {
+		c.mu.Lock()
+		if len(c.topics) == 0 {
+			// Subscribes to all topics
+			counts["all"]++
+		} else {
+			for t := range c.topics {
+				counts[string(t)]++
+			}
+		}
+		c.mu.Unlock()
+	}
+	return counts
+}
+
+// GetStatusSnapshot returns a full snapshot of WebSocket status.
+func (h *Hub) GetStatusSnapshot() WSStatusSnapshot {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	snapshot := WSStatusSnapshot{
+		ConnectedClients: len(h.clients),
+		PeakClients:      h.peakClients,
+		TotalConnected:   h.totalConn,
+		Clients:          make([]ClientInfo, 0, len(h.clients)),
+	}
+
+	// Topic counts
+	topicCounts := make(map[string]int)
+	for c := range h.clients {
+		c.mu.Lock()
+		topics := make([]string, 0, len(c.topics))
+		if len(c.topics) == 0 {
+			topics = append(topics, "all")
+			topicCounts["all"]++
+		} else {
+			for t := range c.topics {
+				topicCounts[string(t)]++
+				topics = append(topics, string(t))
+			}
+		}
+		c.mu.Unlock()
+		snapshot.Clients = append(snapshot.Clients, ClientInfo{
+			ID:          c.id,
+			Topics:      topics,
+			ConnectedAt: c.connectedAt,
+			RemoteAddr:  c.remoteAddr,
+		})
+	}
+
+	snapshot.Topics = make([]TopicInfo, 0, len(topicCounts))
+	for name, count := range topicCounts {
+		snapshot.Topics = append(snapshot.Topics, TopicInfo{Name: name, Subscribers: count})
+	}
+
+	return snapshot
+}
+
+// AddMessageCount increments the total message counter.
+func (h *Hub) AddMessageCount(n int64) {
+	h.mu.Lock()
+	h.totalMsgs += n
+	h.mu.Unlock()
+}
+
+// TotalMessages returns the total messages broadcast.
+func (h *Hub) TotalMessages() int64 {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.totalMsgs
 }
 
 // RegisterClient adds a client to the hub.

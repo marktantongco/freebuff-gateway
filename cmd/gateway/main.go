@@ -273,6 +273,7 @@ func main() {
 	wsHandler := websocket.NewHandler(wsHub)
 	mux.HandleFunc("GET /ws", wsHandler.HandleWebSocket)
 	mux.HandleFunc("GET /ws/status", wsHandler.HandleWSStatus)
+	mux.HandleFunc("GET /api/admin/websocket/status", requireAdminAuth(wsHandler.HandleWSStatus))
 
 	// Register observability endpoints
 	mux.Handle("GET /metrics", observability.NewPrometheusExporter().Handler())
@@ -374,6 +375,7 @@ func main() {
 				}
 				wsHub.BroadcastToTopic(websocket.MsgTypeAnalytics, usageAnalytics.Snapshot())
 				wsHub.BroadcastToTopic(websocket.MsgTypeRateLimits, rateLimitTracker.Snapshot())
+				wsHub.BroadcastToTopic(websocket.MsgTypeWSStatus, wsHub.GetStatusSnapshot())
 			case <-ctx.Done():
 				return
 			}

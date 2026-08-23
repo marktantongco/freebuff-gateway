@@ -574,6 +574,62 @@
     </div>
     </div>
 
+    <!-- WebSocket Connections Page -->
+    <div id="page-websocket" class="page">
+      <div class="page-header">
+        <div>
+          <h2>WebSocket Connections</h2>
+          <p class="subtitle">Live connected clients and real-time connection metrics</p>
+        </div>
+        <button class="btn btn-secondary" onclick="loadWSStatus()">↻ Refresh</button>
+      </div>
+
+      <!-- Stats Cards -->
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="label">Connected Now</div>
+          <div class="value" id="ws-connected">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">Peak Connections</div>
+          <div class="value" id="ws-peak">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">Total Connected</div>
+          <div class="value" id="ws-total-conn">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="label">Total Messages</div>
+          <div class="value" id="ws-total-msgs">0</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:20px">
+        <div class="card-header"><h3>Connection Activity</h3></div>
+        <div style="height:200px;padding:10px"><canvas id="chart-ws-conn"></canvas></div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+        <!-- Topic Subscribers -->
+        <div class="card">
+          <div class="card-header"><h3>Topic Subscribers</h3></div>
+          <div id="ws-topics" style="padding:16px">Loading...</div>
+        </div>
+
+        <!-- Connected Clients -->
+        <div class="card">
+          <div class="card-header"><h3>Connected Clients</h3></div>
+          <div id="ws-clients" style="max-height:300px;overflow-y:auto">Loading...</div>
+        </div>
+      </div>
+
+      <!-- Connection Log -->
+      <div class="card" style="margin-top:20px">
+        <div class="card-header"><h3>Connection Log</h3></div>
+        <div id="ws-log" style="max-height:200px;overflow-y:auto;padding:12px;font-family:monospace;font-size:12px;color:var(--text2)">Waiting for connections...</div>
+      </div>
+    </div>
+
     <!-- Settings Page -->
     <div id="page-settings" class="page">
       <div class="page-header">
@@ -816,6 +872,7 @@
         case 'ratelimits': loadRateLimits(); break;
         case 'analytics': loadAnalytics(); break;
         case 'settings': applySettingsToUI(); break;
+        case 'websocket': loadWSStatus(); if (typeof Chart !== 'undefined' && !wsConnChart) initWSChart(); break;
       }
     }
 
@@ -1365,7 +1422,7 @@
         // Subscribe to all topics
         ws.send(JSON.stringify({
           type: 'subscribe',
-          data: ['health', 'alert', 'metrics', 'session', 'ratelimits', 'analytics']
+          data: ['health', 'alert', 'metrics', 'session', 'ratelimits', 'analytics', 'ws_status']
         }));
       };
 
@@ -1408,6 +1465,10 @@
           break;
         case 'ratelimits':
           if (currentPage === 'ratelimits') updateRateLimitsFromWS(msg.data);
+          break;
+        case 'ws_status':
+          updateWSStatusFromMsg(msg.data);
+          if (currentPage === 'websocket') updateWSPageFromData(msg.data);
           break;
         case 'ping':
           // Respond with pong
@@ -1729,6 +1790,146 @@
       } catch(e) {}
       isAuthenticated = false;
       return false;
+    }
+
+    // ─── WebSocket Connections Page ──────────────────────
+    let wsConnChart = null;
+    const wsConnHistory = { labels: [], connected: [], peak: [] };
+    let wsCurrentData = { connected_clients: 0, peak_clients: 0, total_connected: 0, total_messages: 0, topics: [], clients: [] };
+    let wsLogEntries = [];
+    let prevWSConnected = 0;
+
+    function updateWSStatusFromMsg(data) {
+      if (!data) return;
+      // Always update the sidebar indicator and stat cards if visible
+      wsCurrentData = data;
+    }
+
+    function updateWSPageFromData(data) {
+      if (!data) return;
+      wsCurrentData = data;
+
+      // Update stats
+      document.getElementById('ws-connected').textContent = data.connected_clients || 0;
+      document.getElementById('ws-peak').textContent = data.peak_clients || 0;
+      document.getElementById('ws-total-conn').textContent = (data.total_connected || 0).toLocaleString();
+      document.getElementById('ws-total-msgs').textContent = (data.total_messages || 0).toLocaleString();
+
+      // Update chart
+      const now = new Date().toLocaleTimeString();
+      wsConnHistory.labels.push(now);
+      wsConnHistory.connected.push(data.connected_clients || 0);
+      wsConnHistory.peak.push(data.peak_clients || 0);
+      const maxPoints = 60;
+      if (wsConnHistory.labels.length > maxPoints) {
+        wsConnHistory.labels.shift(); wsConnHistory.connected.shift(); wsConnHistory.peak.shift();
+      }
+      if (wsConnChart) {
+        wsConnChart.data.labels = [...wsConnHistory.labels];
+        wsConnChart.data.datasets[0].data = [...wsConnHistory.connected];
+        wsConnChart.data.datasets[1].data = [...wsConnHistory.peak];
+        wsConnChart.update('none');
+      }
+
+      // Log connections/disconnections
+      if (data.connected_clients !== prevWSConnected) {
+        const diff = data.connected_clients - prevWSConnected;
+        const type = diff > 0 ? 'connect' : 'disconnect';
+        const icon = diff > 0 ? '🟢' : '🔴';
+        addWSLogEntry(`${icon} ${diff > 0 ? '+' : ''}${diff} client${Math.abs(diff) > 1 ? 's' : ''} — ${data.connected_clients} total`, type);
+      }
+      prevWSConnected = data.connected_clients || 0;
+
+      // Topics
+      const topicsHtml = (data.topics || []).map(t => {
+        const pct = data.connected_clients > 0 ? Math.round(t.subscribers / data.connected_clients * 100) : 0;
+        return `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(71,85,105,0.3)">
+          <div><code style="color:var(--primary)">${t.name}</code></div>
+          <div style="display:flex;align-items:center;gap:8px">
+            <div style="width:80px;height:6px;background:var(--surface2);border-radius:3px;overflow:hidden">
+              <div style="width:${pct}%;height:100%;background:var(--primary);border-radius:3px"></div>
+            </div>
+            <span style="font-size:12px;color:var(--text2);min-width:30px;text-align:right">${t.subscribers}</span>
+          </div>
+        </div>`;
+      }).join('');
+      document.getElementById('ws-topics').innerHTML = topicsHtml || '<p style="color:var(--text2)">No topics</p>';
+
+      // Clients table
+      const clients = data.clients || [];
+      let chtml = '<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr>';
+      chtml += '<th style="text-align:left;padding:8px;border-bottom:1px solid var(--border)">ID</th>';
+      chtml += '<th style="text-align:left;padding:8px;border-bottom:1px solid var(--border)">Topics</th>';
+      chtml += '<th style="text-align:left;padding:8px;border-bottom:1px solid var(--border)">Connected</th>';
+      chtml += '<th style="text-align:left;padding:8px;border-bottom:1px solid var(--border)">Address</th>';
+      chtml += '</tr></thead><tbody>';
+      for (const c of clients) {
+        const age = c.connected_at ? formatDuration(Date.now() - new Date(c.connected_at).getTime()) : '-';
+        const topicBadges = (c.topics || []).map(t => `<span class="badge badge-blue" style="margin:1px">${t}</span>`).join('');
+        chtml += `<tr>
+          <td style="padding:8px;border-bottom:1px solid var(--border)"><code style="font-size:11px">${c.id?.substring(0,12) || '?'}...</code></td>
+          <td style="padding:8px;border-bottom:1px solid var(--border)">${topicBadges || '<span style="color:var(--text2)">all</span>'}</td>
+          <td style="padding:8px;border-bottom:1px solid var(--border);color:var(--text2)">${age}</td>
+          <td style="padding:8px;border-bottom:1px solid var(--border);font-size:12px;color:var(--text2)">${c.remote_addr || '-'}</td>
+        </tr>`;
+      }
+      chtml += '</tbody></table>';
+      if (clients.length === 0) chtml = '<p style="color:var(--text2);padding:20px">No connected clients</p>';
+      document.getElementById('ws-clients').innerHTML = chtml;
+    }
+
+    function formatDuration(ms) {
+      if (ms < 1000) return '<1s';
+      const s = Math.floor(ms / 1000);
+      if (s < 60) return s + 's';
+      const m = Math.floor(s / 60);
+      if (m < 60) return m + 'm ' + (s % 60) + 's';
+      return Math.floor(m / 60) + 'h ' + (m % 60) + 'm';
+    }
+
+    function addWSLogEntry(text, type) {
+      const log = document.getElementById('ws-log');
+      if (!log) return;
+      const time = new Date().toLocaleTimeString();
+      const color = type === 'connect' ? 'var(--green)' : type === 'disconnect' ? 'var(--red)' : 'var(--text2)';
+      const entry = document.createElement('div');
+      entry.style.cssText = `padding:3px 0;border-bottom:1px solid rgba(71,85,105,0.2);color:${color}`;
+      entry.textContent = `[${time}] ${text}`;
+      log.prepend(entry);
+      // Keep max 100 entries
+      while (log.children.length > 100) log.removeChild(log.lastChild);
+    }
+
+    async function loadWSStatus() {
+      try {
+        const data = await API.get('/api/admin/websocket/status');
+        updateWSPageFromData(data);
+      } catch(e) {
+        console.error('Failed to load WS status:', e);
+      }
+    }
+
+    function initWSChart() {
+      const ctx = document.getElementById('chart-ws-conn');
+      if (!ctx || typeof Chart === 'undefined') return;
+      wsConnChart = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels: [],
+          datasets: [
+            { label: 'Connected', data: [], borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.1)', fill: true, tension: 0.3, pointRadius: 0, borderWidth: 2 },
+            { label: 'Peak', data: [], borderColor: '#f59e0b', borderDash: [5,5], tension: 0.3, pointRadius: 0, borderWidth: 1 }
+          ]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false, animation: { duration: 300 },
+          plugins: { legend: { display: true, labels: { color: '#94a3b8', font: { size: 11 } } } },
+          scales: {
+            x: { display: true, grid: { color: 'rgba(71,85,105,0.3)' }, ticks: { color: '#94a3b8', font: { size: 10 }, maxTicksLimit: 10 } },
+            y: { beginAtZero: true, grid: { color: 'rgba(71,85,105,0.3)' }, ticks: { color: '#94a3b8', font: { size: 10 } }, title: { display: true, text: 'clients', color: '#94a3b8' } }
+          }
+        }
+      });
     }
 
     function initDashboard() {

@@ -297,6 +297,7 @@ func TestMsgTypesExist(t *testing.T) {
 		MsgTypeConfig:     true,
 		MsgTypeRateLimits: true,
 		MsgTypeAnalytics:  true,
+		MsgTypeWSStatus:   true,
 	}
 	for mt := range types {
 		if mt == "" {
@@ -380,5 +381,154 @@ func TestBroadcastToRateLimitsTopic(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond)
 	hub.BroadcastToTopic(MsgTypeRateLimits, map[string]int{"total": 50})
+	time.Sleep(50 * time.Millisecond)
+}
+
+func TestGetStatusSnapshotEmpty(t *testing.T) {
+	hub := NewHub()
+	go hub.Run()
+	defer hub.Stop()
+	snapshot := hub.GetStatusSnapshot()
+	if snapshot.ConnectedClients != 0 {
+		t.Fatalf("expected 0 connected, got %d", snapshot.ConnectedClients)
+	}
+	if snapshot.PeakClients != 0 {
+		t.Fatalf("expected 0 peak, got %d", snapshot.PeakClients)
+	}
+	if snapshot.TotalConnected != 0 {
+		t.Fatalf("expected 0 total connected, got %d", snapshot.TotalConnected)
+	}
+}
+
+func TestGetStatusSnapshotWithClients(t *testing.T) {
+	hub := NewHub()
+	go hub.Run()
+	defer hub.Stop()
+
+	c1 := &Client{hub: hub, conn: nil, send: make(chan []byte, 256), id: "c1", topics: map[MessageType]bool{MsgTypeAnalytics: true}, connectedAt: time.Now(), remoteAddr: "127.0.0.1:1001"}
+	c2 := &Client{hub: hub, conn: nil, send: make(chan []byte, 256), id: "c2", topics: map[MessageType]bool{}, connectedAt: time.Now(), remoteAddr: "127.0.0.1:1002"}
+	hub.RegisterClient(c1)
+	hub.RegisterClient(c2)
+	time.Sleep(50 * time.Millisecond)
+
+	snapshot := hub.GetStatusSnapshot()
+	if snapshot.ConnectedClients != 2 {
+		t.Fatalf("expected 2 connected, got %d", snapshot.ConnectedClients)
+	}
+	if snapshot.PeakClients != 2 {
+		t.Fatalf("expected 2 peak, got %d", snapshot.PeakClients)
+	}
+	if snapshot.TotalConnected != 2 {
+		t.Fatalf("expected 2 total connected, got %d", snapshot.TotalConnected)
+	}
+	if len(snapshot.Clients) != 2 {
+		t.Fatalf("expected 2 client infos, got %d", len(snapshot.Clients))
+	}
+}
+
+func TestGetTopicSubscriberCount(t *testing.T) {
+	hub := NewHub()
+	go hub.Run()
+	defer hub.Stop()
+
+	c1 := &Client{hub: hub, conn: nil, send: make(chan []byte, 256), id: "c1", topics: map[MessageType]bool{MsgTypeAnalytics: true}, connectedAt: time.Now()}
+	c2 := &Client{hub: hub, conn: nil, send: make(chan []byte, 256), id: "c2", topics: map[MessageType]bool{MsgTypeAnalytics: true, MsgTypeAlert: true}, connectedAt: time.Now()}
+	hub.RegisterClient(c1)
+	hub.RegisterClient(c2)
+	time.Sleep(50 * time.Millisecond)
+
+	counts := hub.GetTopicSubscriberCount()
+	if counts["analytics"] != 2 {
+		t.Fatalf("expected 2 analytics subscribers, got %d", counts["analytics"])
+	}
+	if counts["alert"] != 1 {
+		t.Fatalf("expected 1 alert subscriber, got %d", counts["alert"])
+	}
+}
+
+func TestMessageCounting(t *testing.T) {
+	hub := NewHub()
+	go hub.Run()
+	defer hub.Stop()
+
+	if hub.TotalMessages() != 0 {
+		t.Fatalf("expected 0 messages, got %d", hub.TotalMessages())
+	}
+	hub.AddMessageCount(5)
+	if hub.TotalMessages() != 5 {
+		t.Fatalf("expected 5 messages, got %d", hub.TotalMessages())
+	}
+	hub.AddMessageCount(3)
+	if hub.TotalMessages() != 8 {
+		t.Fatalf("expected 8 messages, got %d", hub.TotalMessages())
+	}
+}
+
+func TestPeakClientsTracking(t *testing.T) {
+	hub := NewHub()
+	go hub.Run()
+	defer hub.Stop()
+
+	c1 := &Client{hub: hub, conn: nil, send: make(chan []byte, 256), id: "c1", topics: map[MessageType]bool{}, connectedAt: time.Now()}
+	c2 := &Client{hub: hub, conn: nil, send: make(chan []byte, 256), id: "c2", topics: map[MessageType]bool{}, connectedAt: time.Now()}
+	hub.RegisterClient(c1)
+	hub.RegisterClient(c2)
+	time.Sleep(50 * time.Millisecond)
+
+	snapshot := hub.GetStatusSnapshot()
+	if snapshot.PeakClients != 2 {
+		t.Fatalf("expected 2 peak, got %d", snapshot.PeakClients)
+	}
+
+	// Disconnect one
+	hub.UnregisterClient(c1)
+	time.Sleep(50 * time.Millisecond)
+
+	// Peak should still be 2
+	snapshot = hub.GetStatusSnapshot()
+	if snapshot.PeakClients != 2 {
+		t.Fatalf("expected peak to remain 2, got %d", snapshot.PeakClients)
+	}
+	if snapshot.ConnectedClients != 1 {
+		t.Fatalf("expected 1 connected, got %d", snapshot.ConnectedClients)
+	}
+}
+
+func TestWSStatusTopicBroadcast(t *testing.T) {
+	hub := NewHub()
+	go hub.Run()
+	defer hub.Stop()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := ws.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		client := &Client{hub: hub, conn: conn, send: make(chan []byte, 256), topics: map[MessageType]bool{MsgTypeWSStatus: true}, connectedAt: time.Now(), remoteAddr: "127.0.0.1:9999"}
+		hub.RegisterClient(client)
+		go client.WritePump()
+
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		var m Message
+		json.Unmarshal(msg, &m)
+		if m.Type != MsgTypeWSStatus {
+			t.Errorf("expected ws_status type, got %s", m.Type)
+		}
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + srv.URL[4:]
+	conn, _, err := ws.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	time.Sleep(50 * time.Millisecond)
+	hub.BroadcastToTopic(MsgTypeWSStatus, hub.GetStatusSnapshot())
 	time.Sleep(50 * time.Millisecond)
 }
