@@ -378,23 +378,63 @@ func main() {
 		w.Write([]byte("ok"))
 	})
 
-	// ─── Session Shield: Sandbox for isolated external sessions ──
+	// ─── Session Shield: Process sandbox for isolated external sessions ──
 	sandboxCfg := sessionshield.DefaultSandboxConfig()
 	sandboxCfg.WorkDir = "."
 	sb := sessionshield.NewSandbox(sandboxCfg)
+
+	// ─── Docker Sandbox: Fully isolated container-based processing ──
+	dockerCfg := sessionshield.DefaultDockerConfig()
+	if v := os.Getenv("SANDBOX_IMAGE"); v != "" {
+		dockerCfg.Image = v
+	}
+	if v := os.Getenv("SANDBOX_NETWORK"); v != "" {
+		dockerCfg.Network = v
+	}
+	if v := os.Getenv("SANDBOX_MAX_PARALLEL"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			dockerCfg.MaxParallel = n
+		}
+	}
+	dockerSb := sessionshield.NewDockerSandbox(dockerCfg)
+	if dockerSb.IsAvailable() {
+		log.Printf("docker-sandbox: available (image=%s, network=%s, max=%d)", dockerCfg.Image, dockerCfg.Network, dockerCfg.MaxParallel)
+	} else {
+		log.Printf("docker-sandbox: Docker not available — container isolation disabled")
+	}
 
 	// Session shield status endpoint
 	mux.HandleFunc("GET /api/admin/session-shield", requireAdminAuth(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		pid, alive, _ := sessionshield.Status(lockPath, "")
+		dockerAvail := dockerSb.IsAvailable()
 		json.NewEncoder(w).Encode(map[string]any{
-			"session_locked": lock.Hold(),
-			"pid":           pid,
-			"alive":         alive,
-			"sandbox_active": sb.ActiveInstances(),
-			"sandbox_list":  sb.ListInstances(),
-			"lock_path":     lockPath,
+			"session_locked":       lock.Hold(),
+			"pid":                  pid,
+			"alive":                alive,
+			"lock_path":            lockPath,
+			"process_sandbox": map[string]any{
+				"active": sb.ActiveInstances(),
+				"list":   sb.ListInstances(),
+			},
+			"docker_sandbox": map[string]any{
+				"available": dockerAvail,
+				"image":     dockerCfg.Image,
+				"network":   dockerCfg.Network,
+			},
 		})
+	}))
+
+	// Docker sandbox management endpoints
+	mux.HandleFunc("GET /api/admin/docker-sandbox", requireAdminAuth(dockerSb.Handler()))
+	mux.HandleFunc("DELETE /api/admin/docker-sandbox", requireAdminAuth(func(w http.ResponseWriter, r *http.Request) {
+		if !dockerSb.IsAvailable() {
+			http.Error(w, `{"error":"Docker not available"}`, http.StatusServiceUnavailable)
+			return
+		}
+		dockerSb.StopAll()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"status": "all containers stopped"})
 	}))
 
 	// Build middleware chain
