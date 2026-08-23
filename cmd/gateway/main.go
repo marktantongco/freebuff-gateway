@@ -31,6 +31,7 @@ import (
 	"github.com/marktantongco/freebuff-gateway/internal/proxypool"
 	"github.com/marktantongco/freebuff-gateway/internal/runtimeconfig"
 	"github.com/marktantongco/freebuff-gateway/internal/session"
+	"github.com/marktantongco/freebuff-gateway/internal/auditlog"
 	"github.com/marktantongco/freebuff-gateway/internal/sessionshield"
 	"github.com/marktantongco/freebuff-gateway/internal/storage"
 	"github.com/marktantongco/freebuff-gateway/internal/systemlogs"
@@ -65,6 +66,15 @@ func main() {
 		log.Fatalf("storage: %v", err)
 	}
 	defer db.Close()
+
+	// ─── Audit Log ──────────────────────────────────────────────
+	auditStore, err := auditlog.NewStore(db)
+	if err != nil {
+		log.Fatalf("audit: %v", err)
+	}
+	auditBridge := sessionshield.NewAuditBridge(auditStore)
+	auditBridge.LockAcquired(os.Getpid(), lockPath)
+	auditHandler := auditlog.NewHandler(auditStore)
 
 	registry := channels.NewRegistry()
 	if err := registry.RegisterBuiltins(); err != nil {
@@ -299,6 +309,11 @@ func main() {
 
 	// Register alerting API routes (protected by admin auth)
 	alertHandler.RegisterRoutes(mux)
+
+	// Register audit log API routes
+	mux.HandleFunc("GET /api/admin/audit-logs", requireAdminAuth(auditHandler.HandleList))
+	mux.HandleFunc("GET /api/admin/audit-logs/takeover", requireAdminAuth(auditHandler.HandleTakeoverAttempts))
+	mux.HandleFunc("GET /api/admin/audit-logs/stats", requireAdminAuth(auditHandler.HandleStats))
 
 	// Register rate limit and analytics API routes
 	mux.Handle("GET /api/admin/rate-limits", requireAdminAuth(rateLimitTracker.Handler()))
