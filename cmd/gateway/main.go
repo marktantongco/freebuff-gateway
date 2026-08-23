@@ -31,6 +31,7 @@ import (
 	"github.com/marktantongco/freebuff-gateway/internal/proxypool"
 	"github.com/marktantongco/freebuff-gateway/internal/runtimeconfig"
 	"github.com/marktantongco/freebuff-gateway/internal/session"
+	"github.com/marktantongco/freebuff-gateway/internal/sessionshield"
 	"github.com/marktantongco/freebuff-gateway/internal/storage"
 	"github.com/marktantongco/freebuff-gateway/internal/systemlogs"
 	"github.com/marktantongco/freebuff-gateway/internal/transport"
@@ -43,6 +44,16 @@ import (
 
 func main() {
 	cfg := loadConfig()
+
+	// ─── Session Shield: PID lock to prevent multiple instances ──
+	lockPath := getenv("SESSION_LOCK_PATH", "/tmp/freebuff-gateway.lock")
+	lock := sessionshield.NewLock(lockPath)
+	if err := lock.Acquire(); err != nil {
+		log.Fatalf("session shield: %v", err)
+	}
+	defer lock.Release()
+	log.Printf("session shield: lock acquired (PID %d) — session protected from takeover", os.Getpid())
+
 	if os.Getenv("ADMIN_PASSWORD") == "" {
 		log.Printf("gateway: ADMIN_PASSWORD not set; using default admin password")
 	} else if cfg.AdminPassword == "admin" {
@@ -366,6 +377,26 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte("ok"))
 	})
+
+	// ─── Session Shield: Sandbox for isolated external sessions ──
+	sandboxCfg := sessionshield.DefaultSandboxConfig()
+	sandboxCfg.WorkDir = "."
+	sb := sessionshield.NewSandbox(sandboxCfg)
+
+	// Session shield status endpoint
+	mux.HandleFunc("GET /api/admin/session-shield", requireAdminAuth(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		pid, alive, _ := sessionshield.Status(lockPath, "")
+		json.NewEncoder(w).Encode(map[string]any{
+			"session_locked": lock.Hold(),
+			"pid":           pid,
+			"alive":         alive,
+			"sandbox_active": sb.ActiveInstances(),
+			"sandbox_list":  sb.ListInstances(),
+			"lock_path":     lockPath,
+		})
+	}))
+
 	// Build middleware chain
 	mwConfig := middleware.DefaultChainConfig()
 
