@@ -92,17 +92,17 @@ wait_for_healthy() {
 
 # ─── Start ─────────────────────────────────────────────────────────
 do_start() {
-    acquire_lock
+    # Guardian does NOT acquire the lock — the gateway binary handles that
+    # via sessionshield internally. Guardian only monitors and restarts.
     echo $$ > "$GUARDIAN_PID_FILE"
 
     log "╔══════════════════════════════════════════════════╗"
     log "║  Freebuff Gateway Session Guardian               ║"
-    log "║  Protecting session from outside activity         ║"
-    log "║  Lock: $LOCK_FILE"
+    log "║  Auto-restart + health monitoring                ║"
     log "╚══════════════════════════════════════════════════╝"
 
     local restart_count=0
-    trap 'log "Guardian shutting down..."; release_lock; rm -f "$GUARDIAN_PID_FILE"; exit 0' SIGTERM SIGINT
+    trap 'log "Guardian shutting down..."; rm -f "$GUARDIAN_PID_FILE"; exit 0' SIGTERM SIGINT
 
     while [ $restart_count -lt $MAX_RESTARTS ]; do
         log "Starting gateway (attempt $((restart_count + 1))/$MAX_RESTARTS)..."
@@ -142,7 +142,6 @@ do_start() {
     done
 
     err "Exceeded max restarts ($MAX_RESTARTS)"
-    release_lock
     rm -f "$GUARDIAN_PID_FILE"
     exit 1
 }
@@ -187,7 +186,8 @@ do_stop() {
         rm -f "$GUARDIAN_PID_FILE"
     fi
 
-    release_lock
+    # Don't release lock — gateway's own sessionshield handles that
+    rm -f "$LOCK_FILE"
 }
 
 # ─── Status ────────────────────────────────────────────────────────
