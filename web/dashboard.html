@@ -139,6 +139,34 @@
     .severity-chip { padding: 6px 14px; border-radius: 20px; font-size: 12px; font-weight: 600; cursor: pointer; border: 1px solid var(--border); background: var(--surface2); transition: all 0.15s; user-select: none; }
     .severity-chip.active { border-color: var(--primary); background: rgba(59,130,246,0.15); color: var(--primary); }
     .severity-chip:hover { border-color: var(--primary); }
+    /* Notification Permission Status */
+    .notif-perm-status { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; padding: 6px 10px; border-radius: 6px; font-weight: 500; }
+    .notif-perm-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .notif-perm-default .notif-perm-dot { background: var(--text2); }
+    .notif-perm-default { background: rgba(148,163,184,0.1); color: var(--text2); }
+    .notif-perm-granted .notif-perm-dot { background: var(--green); box-shadow: 0 0 6px var(--green); }
+    .notif-perm-granted { background: rgba(16,185,129,0.1); color: var(--green); }
+    .notif-perm-denied .notif-perm-dot { background: var(--red); box-shadow: 0 0 6px var(--red); }
+    .notif-perm-denied { background: rgba(239,68,68,0.1); color: var(--red); }
+    /* Push Notification Prompt Banner */
+    .notif-prompt-banner { position: fixed; top: 0; left: 240px; right: 0; background: linear-gradient(135deg, #1e3a5f 0%, #1e293b 100%); border-bottom: 1px solid var(--primary); padding: 14px 24px; display: flex; align-items: center; justify-content: space-between; z-index: 50; animation: slideDown 0.4s ease; }
+    @media (max-width: 768px) { .notif-prompt-banner { left: 60px; } }
+    .notif-prompt-content { display: flex; align-items: center; gap: 12px; }
+    .notif-prompt-icon { font-size: 24px; }
+    .notif-prompt-text h4 { font-size: 14px; font-weight: 600; margin-bottom: 2px; }
+    .notif-prompt-text p { font-size: 12px; color: var(--text2); }
+    .notif-prompt-actions { display: flex; gap: 8px; }
+    .notif-prompt-actions .btn { font-size: 13px; padding: 8px 16px; }
+    .btn-primary-light { background: var(--primary); color: white; }
+    .btn-primary-light:hover { background: var(--primary-hover); }
+    .btn-ghost { background: transparent; color: var(--text2); border: 1px solid var(--border); }
+    .btn-ghost:hover { background: var(--surface2); color: var(--text); }
+    @keyframes slideDown { from { transform: translateY(-100%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+    .notif-prompt-dismiss { background: none; border: none; color: var(--text2); cursor: pointer; font-size: 18px; padding: 4px; margin-left: 12px; }
+    .notif-prompt-dismiss:hover { color: var(--text); }
+    .denied-help { margin-top: 12px; padding: 12px; background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.2); border-radius: 8px; font-size: 12px; color: var(--text2); line-height: 1.6; }
+    .denied-help strong { color: var(--red); }
+    .denied-help ol { margin: 6px 0 0 16px; }
     
     /* Responsive */
     @media (max-width: 768px) {
@@ -182,6 +210,22 @@
         <button type="submit" class="btn btn-primary">Sign In</button>
         <div id="login-error" class="error"></div>
       </form>
+    </div>
+  </div>
+
+  <!-- Push Notification Prompt Banner -->
+  <div id="notif-prompt" class="notif-prompt-banner" style="display:none">
+    <div class="notif-prompt-content">
+      <span class="notif-prompt-icon">🔔</span>
+      <div class="notif-prompt-text">
+        <h4>Enable Push Notifications</h4>
+        <p>Get instant OS-level alerts when critical events fire, even when the tab is in the background.</p>
+      </div>
+    </div>
+    <div class="notif-prompt-actions">
+      <button class="btn btn-primary-light" onclick="requestNotifPermissionFromBanner()">Enable</button>
+      <button class="btn btn-ghost" onclick="dismissNotifPrompt(true)">Not Now</button>
+      <button class="notif-prompt-dismiss" onclick="dismissNotifPrompt(false)" title="Don't ask again">&times;</button>
     </div>
   </div>
 
@@ -590,18 +634,25 @@
           <h3>🖥️ Visual Notifications</h3>
           <div class="settings-row">
             <div>
-              <div class="settings-label">Desktop Notifications</div>
-              <div class="settings-desc">Show browser notifications for alerts (requires permission)</div>
+              <div class="settings-label">Push Notifications</div>
+              <div class="settings-desc">Show OS-level browser notifications for alerts</div>
+              <div id="notif-permission-status" class="notif-perm-status notif-perm-default">
+                <span class="notif-perm-dot"></span>
+                <span class="notif-perm-text">Checking permission...</span>
+              </div>
             </div>
-            <label class="toggle">
-              <input type="checkbox" id="setting-desktop-notif" onchange="toggleDesktopNotif();saveSoundSettings()">
-              <span class="toggle-slider"></span>
-            </label>
+            <div style="display:flex;align-items:center;gap:10px">
+              <button class="btn-test" id="btn-request-permission" onclick="requestNotifPermission()">🔔 Enable Notifications</button>
+              <label class="toggle">
+                <input type="checkbox" id="setting-desktop-notif" onchange="toggleDesktopNotif();saveSoundSettings()">
+                <span class="toggle-slider"></span>
+              </label>
+            </div>
           </div>
           <div class="settings-row">
             <div>
               <div class="settings-label">Toast Notifications</div>
-              <div class="settings-desc">Show in-page toast messages for events</div>
+              <div class="settings-desc">Show in-page slide-in messages for events</div>
             </div>
             <label class="toggle">
               <input type="checkbox" id="setting-toast-enabled" checked onchange="saveSoundSettings()">
@@ -1015,11 +1066,21 @@
         } catch(e) {}
       }
 
-      // Desktop notification
+      // Desktop push notification
       if (settings.desktopNotif && 'Notification' in window && Notification.permission === 'granted') {
-        new Notification(`Alert: ${data.name || 'Unknown'}`, {
-          body: `${severity.toUpperCase()} — ${data.message || ''}`
+        const notifTag = `alert-${severity}-${Date.now()}`;
+        const n = new Notification(`${severity === 'critical' ? '🔴' : severity === 'warning' ? '🟡' : '🔵'} ${data.name || 'Alert'}`, {
+          body: `${state === 'resolved' ? '✅ Resolved' : '⚠️ Firing'} — ${data.message || 'No details'}`,
+          tag: notifTag,
+          icon: 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">⚡</text></svg>',
+          requireInteraction: severity === 'critical' && state !== 'resolved'
         });
+        n.onclick = function() {
+          window.focus();
+          showPage('alerts');
+          loadAlerts();
+          n.close();
+        };
       }
 
       // Slide-in notification
@@ -1116,16 +1177,127 @@
       } catch(e) { toast('Failed to play sound', 'error'); }
     }
 
+    // ─── Push Notification Permission Management ─────────
+    function getNotifPermission() {
+      if (!('Notification' in window)) return 'unsupported';
+      return Notification.permission; // 'granted', 'denied', or 'default'
+    }
+
+    function updatePermissionStatus() {
+      const perm = getNotifPermission();
+      const statusEl = document.getElementById('notif-permission-status');
+      const btnEl = document.getElementById('btn-request-permission');
+      const toggleEl = document.getElementById('setting-desktop-notif');
+      if (!statusEl) return;
+
+      statusEl.className = 'notif-perm-status';
+      const textEl = statusEl.querySelector('.notif-perm-text');
+
+      if (perm === 'unsupported') {
+        statusEl.classList.add('notif-perm-default');
+        textEl.textContent = 'Browser does not support push notifications';
+        if (btnEl) btnEl.disabled = true;
+      } else if (perm === 'granted') {
+        statusEl.classList.add('notif-perm-granted');
+        textEl.textContent = 'Notifications enabled — you will receive push alerts';
+        if (btnEl) { btnEl.textContent = '✅ Enabled'; btnEl.disabled = true; }
+        if (toggleEl) toggleEl.checked = true;
+      } else if (perm === 'denied') {
+        statusEl.classList.add('notif-perm-denied');
+        textEl.textContent = 'Permission denied — notifications blocked by browser';
+        if (btnEl) { btnEl.textContent = '🚫 Blocked'; btnEl.disabled = true; }
+        if (toggleEl) toggleEl.checked = false;
+        // Show denied help
+        let helpEl = statusEl.querySelector('.denied-help');
+        if (!helpEl) {
+          helpEl = document.createElement('div');
+          helpEl.className = 'denied-help';
+          helpEl.innerHTML = `<strong>Notifications are blocked.</strong> To enable them:<ol><li>Click the lock/tune icon in your browser's address bar</li><li>Set Notifications to <strong>Allow</strong></li><li>Reload this page</li></ol>`;
+          statusEl.appendChild(helpEl);
+        }
+      } else {
+        // default — not yet asked
+        statusEl.classList.add('notif-perm-default');
+        textEl.textContent = 'Not yet enabled — click to request permission';
+        if (btnEl) { btnEl.textContent = '🔔 Enable Notifications'; btnEl.disabled = false; }
+      }
+    }
+
+    async function requestNotifPermission() {
+      if (!('Notification' in window)) {
+        toast('Browser does not support push notifications', 'error');
+        return;
+      }
+      if (Notification.permission === 'granted') {
+        toast('Notifications already enabled', 'success');
+        updatePermissionStatus();
+        return;
+      }
+      if (Notification.permission === 'denied') {
+        toast('Notifications are blocked by browser. Check address bar settings.', 'error');
+        updatePermissionStatus();
+        return;
+      }
+      try {
+        const perm = await Notification.requestPermission();
+        updatePermissionStatus();
+        if (perm === 'granted') {
+          document.getElementById('setting-desktop-notif').checked = true;
+          saveSoundSettings();
+          toast('Push notifications enabled! 🔔', 'success');
+          // Send a test notification
+          new Notification('Freebuff Gateway', {
+            body: 'Notifications are now enabled. You will receive alerts here.',
+          });
+        } else {
+          toast('Permission denied', 'error');
+        }
+      } catch(e) {
+        toast('Failed to request permission', 'error');
+      }
+    }
+
+    async function requestNotifPermissionFromBanner() {
+      await requestNotifPermission();
+      dismissNotifPrompt(true);
+    }
+
+    function dismissNotifPrompt(permanent) {
+      const banner = document.getElementById('notif-prompt');
+      if (banner) banner.style.display = 'none';
+      if (permanent) {
+        localStorage.setItem('freebuff-notif-prompt-dismissed', 'true');
+      }
+    }
+
+    function showNotifPromptIfNeeded() {
+      if (!('Notification' in window)) return;
+      if (Notification.permission !== 'default') return; // already decided
+      if (localStorage.getItem('freebuff-notif-prompt-dismissed') === 'true') return;
+      const banner = document.getElementById('notif-prompt');
+      if (banner) {
+        banner.style.display = 'flex';
+        // Auto-shift main content down
+        const main = document.querySelector('.main');
+        if (main) main.style.marginTop = '60px';
+      }
+    }
+
     async function toggleDesktopNotif() {
       const enabled = document.getElementById('setting-desktop-notif')?.checked;
-      if (enabled && 'Notification' in window) {
-        const perm = await Notification.requestPermission();
-        if (perm !== 'granted') {
-          document.getElementById('setting-desktop-notif').checked = false;
-          saveSoundSettings();
-          toast('Desktop notification permission denied', 'error');
-        }
+      if (enabled) {
+        await requestNotifPermission();
       }
+    }
+
+    async function autoRequestNotifPermission() {
+      const settings = loadSoundSettings();
+      if (!settings.desktopNotif) return;
+      if (!('Notification' in window)) return;
+      if (Notification.permission === 'default') {
+        await Notification.requestPermission();
+      }
+      updatePermissionStatus();
     }
 
     function applySettingsToUI() {
@@ -1144,6 +1316,8 @@
       document.querySelectorAll('.severity-chip').forEach(chip => {
         chip.classList.toggle('active', s.severityLevels.includes(chip.dataset.severity));
       });
+      // Update permission status indicator
+      updatePermissionStatus();
     }
 
     function exportSettings() {
@@ -1562,6 +1736,10 @@
       applySettingsToUI();
       startAutoRefresh();
       connectWebSocket();
+      // Auto-request notification permission if previously enabled
+      autoRequestNotifPermission();
+      // Show permission prompt for first-time users
+      setTimeout(() => showNotifPromptIfNeeded(), 2000);
       // Initialize charts after a short delay to ensure Chart.js is loaded
       setTimeout(() => { if (typeof Chart !== 'undefined') initAnalyticsCharts(); }, 500);
     }
